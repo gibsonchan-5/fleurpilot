@@ -3,10 +3,10 @@ release/
 .DS_Store
 *.tgz
 *.zip
-package-lock.json
 
 # 构建产物（obsidianmd 要求作为 Release 附件上传，而非 commit）
-main.js
+# 注意：main.js 在早期被强制入库并持续随版本更新，因此这里不再忽略它，
+# 避免「文件已跟踪但被 .gitignore 忽略」的状态矛盾；data.json 含运行期配置必须忽略。
 data.json
 *.js.map
 # 内部计划/规格文档（含执行记录与截图），不入公开仓库

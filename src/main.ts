@@ -1,5 +1,5 @@
 // main.ts — FleurPilot 插件入口
-import { App, Plugin, Notice, Editor, Menu, Modal, addIcon } from 'obsidian';
+import { App, Plugin, Notice, Editor, Menu, Modal, addIcon, Platform } from 'obsidian';
 import { FleurPilotSettings, DEFAULT_SETTINGS, FleurPilotSettingTab, applyProviderPreset, MODEL_PRESETS } from './settings';
 import { ChatView, VIEW_TYPE_CHAT, FLEURPILOT_ICON_ID, FLEURPILOT_ICON_SVG } from './views/chat-view';
 import { InlineEditModal, InlineEditAction } from './modals/inline-edit';
@@ -56,10 +56,11 @@ class CustomInputModal extends Modal {
         });
         this.textareaEl.addEventListener('input', () => this.updateSendState());
         this.textareaEl.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                this.doSubmit();
-            }
+            if (e.key !== 'Enter' || e.shiftKey) return;
+            // 输入法选词确认的回车不提交；移动端回车保留为换行，用发送按钮提交
+            if (e.isComposing || e.keyCode === 229 || Platform.isMobile) return;
+            e.preventDefault();
+            this.doSubmit();
         });
 
         // ── 底部 ──
@@ -101,6 +102,10 @@ export default class FleurPilotPlugin extends Plugin {
     settings!: FleurPilotSettings;
     /** 本机 Obsidian 是否支持官方 SecretStorage（系统钥匙串）。 */
     secretStorageAvailable = false;
+    /** 最近一次落盘时钥匙串是否写入失败、密钥被迫明文回退到 data.json。 */
+    keychainDegraded = false;
+    /** 钥匙串回退明文提示是否已发过（写入恢复正常后重置）。 */
+    private secretFallbackNotified = false;
 
     /** 当前实际生效的密钥后端（system=钥匙串，vault=data.json 明文）。 */
     get secretBackend(): SecretBackend {
@@ -316,10 +321,24 @@ export default class FleurPilotPlugin extends Plugin {
             data as Record<string, unknown> | undefined,
             this.secretBackend,
         );
+        if (secretState.writeFailed.length > 0) {
+            this.keychainDegraded = true;
+            this.notifyKeychainFallback();
+        }
         if (secretState.migrated.length > 0) {
             await this.saveSettings();
             new Notice(this.$('notice.apiKeyMoved', 'API Key 已移入系统钥匙串，data.json 中不再保存明文'));
         }
+    }
+
+    /** 钥匙串写入失败导致密钥被迫明文落盘时提醒用户（同一次故障只提醒一次）。 */
+    private notifyKeychainFallback(): void {
+        if (this.secretFallbackNotified) return;
+        this.secretFallbackNotified = true;
+        new Notice(this.$(
+            'notice.secretFallbackPlaintext',
+            '无法写入系统钥匙串，API Key 已以明文保存在 data.json，请检查钥匙串权限',
+        ));
     }
 
     /**
@@ -329,10 +348,23 @@ export default class FleurPilotPlugin extends Plugin {
      * plugin.saveData(plugin.settings) 落盘，绕过插件的 saveSettings()。只有在这里
      * 统一处理，才能保证任何写入路径都不会把明文写进 data.json —— 钥匙串模式下
      * 写盘前抹掉密钥；data.json 模式下原样落盘（明文正是用户的选择）。
+     * 若钥匙串写入失败导致明文被迫落盘，这里会置降级标记并提醒用户，设置页据此
+     * 显示真实存储状态，而不是继续宣称「已保存在系统钥匙串」。
      */
     async saveData(data: unknown): Promise<void> {
         const payload = (data ?? {}) as Record<string, unknown>;
-        await super.saveData(await scrubSecretsForPersistence(this.app, payload, this.secretBackend));
+        const { persisted, plaintextFallback } = await scrubSecretsForPersistence(
+            this.app, payload, this.secretBackend,
+        );
+        if (plaintextFallback.length > 0) {
+            this.keychainDegraded = true;
+            this.notifyKeychainFallback();
+        } else {
+            // 写入成功 / 切回 data.json 模式 / 没有密钥需要保存：清除降级状态
+            this.keychainDegraded = false;
+            this.secretFallbackNotified = false;
+        }
+        await super.saveData(persisted);
     }
 
     async saveSettings() {
@@ -374,10 +406,13 @@ export default class FleurPilotPlugin extends Plugin {
         let leaf = workspace.getLeavesOfType(VIEW_TYPE_CHAT)[0];
 
         if (!leaf) {
-            const rightLeaf = workspace.getRightLeaf(false);
-            if (rightLeaf) {
-                await rightLeaf.setViewState({ type: VIEW_TYPE_CHAT, active: true });
-                leaf = rightLeaf;
+            // 移动端侧栏是抽屉，弹出主区域新标签页更顺手；桌面端仍固定在右侧栏
+            const targetLeaf = Platform.isMobile
+                ? workspace.getLeaf('tab')
+                : workspace.getRightLeaf(false);
+            if (targetLeaf) {
+                await targetLeaf.setViewState({ type: VIEW_TYPE_CHAT, active: true });
+                leaf = targetLeaf;
             }
         }
 

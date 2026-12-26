@@ -39,12 +39,30 @@ const DASHSCOPE_HOST = 'dashscope.aliyuncs.com';
 /**
  * baseUrl 是否指向 DashScope 兼容端点。
  * 只按解析出的 hostname 精确比对，不做字符串包含匹配，避免用户自填的
- * 奇怪地址被误判成「支持联网检索」。
+ * 奇怪地址被误判成「支持联网检索」；同时要求 HTTPS，防止明文传输密钥。
  */
 export function isDashScopeEndpoint(baseUrl: string): boolean {
     if (!baseUrl) return false;
     try {
-        return new URL(baseUrl).hostname === DASHSCOPE_HOST;
+        const url = new URL(baseUrl);
+        return url.protocol === 'https:' && url.hostname === DASHSCOPE_HOST;
+    } catch {
+        return false;
+    }
+}
+
+/**
+ * 允许请求的 LLM 端点：必须使用 HTTPS；仅本机回环地址允许 HTTP（方便本地调试）。
+ */
+export function isSecureLlmEndpoint(baseUrl: string): boolean {
+    if (!baseUrl) return false;
+    try {
+        const url = new URL(baseUrl);
+        if (url.protocol === 'https:') return true;
+        if (url.protocol !== 'http:') return false;
+        return url.hostname === 'localhost'
+            || url.hostname === '127.0.0.1'
+            || url.hostname === '[::1]';
     } catch {
         return false;
     }
@@ -69,6 +87,8 @@ export interface FleurPilotSettings {
     temperature: number;
     maxTokens: number;
     enableContext: boolean;
+    /** 桌面端：允许把 Obsidian 网页标签页（Web viewer）内容作为聊天上下文（仅用户选中网页上下文时才读取） */
+    enableWebPageContext: boolean;
     enableInlineContext: boolean;
     /** 内联编辑的自定义上下文来源（文件夹或笔记路径）；空数组 = 默认当前笔记 */
     inlineContextPaths: string[];
@@ -99,6 +119,7 @@ export const DEFAULT_SETTINGS: FleurPilotSettings = {
     temperature: 0.7,
     maxTokens: 4096,
     enableContext: true,
+    enableWebPageContext: true,
     enableInlineContext: true,
     inlineContextPaths: [],
     inlinePolishPrompt: '',
@@ -334,6 +355,14 @@ export class FleurPilotSettingTab extends PluginSettingTab {
                 },
             },
             {
+                name: $('settings.enableWebPageContext'),
+                desc: $('settings.enableWebPageContextDesc'),
+                control: {
+                    type: 'toggle',
+                    key: 'enableWebPageContext',
+                },
+            },
+            {
                 name: $('settings.enableInlineContext'),
                 desc: $('settings.enableInlineContextDesc'),
                 control: {
@@ -424,8 +453,12 @@ export class FleurPilotSettingTab extends PluginSettingTab {
         if (!this.plugin.secretStorageAvailable) {
             return $('settings.apiKeyDescUnavailable');
         }
-        return this.plugin.secretBackend === 'system'
-            ? $('settings.apiKeyDescSystem')
-            : $('settings.apiKeyDescVault');
+        if (this.plugin.secretBackend === 'system') {
+            // 钥匙串写入失败被迫明文回退时，如实告知用户当前实际落点
+            return this.plugin.keychainDegraded
+                ? $('settings.apiKeyDescKeychainDegraded')
+                : $('settings.apiKeyDescSystem');
+        }
+        return $('settings.apiKeyDescVault');
     }
 }

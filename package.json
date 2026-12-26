@@ -1,6 +1,6 @@
 {
   "name": "fleurpilot",
-  "version": "1.7.8",
+  "version": "1.8.0",
   "description": "AI writing companion for Obsidian.",
   "main": "main.js",
   "repository": {
@@ -13,9 +13,9 @@
     "build": "node esbuild.config.mjs production"
   },
   "devDependencies": {
-    "@types/node": "^20.0.0",
-    "esbuild": "^0.20.0",
-    "obsidian": "latest",
-    "typescript": "^5.4.0"
+    "@types/node": "20.19.43",
+    "esbuild": "0.28.2",
+    "obsidian": "1.14.4",
+    "typescript": "5.9.3"
   }
 }

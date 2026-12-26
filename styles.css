@@ -872,6 +872,7 @@
 .mb-draggable-header {
     cursor: move;
     user-select: none;
+    touch-action: none;
 }
 
 /* 自定义右下角拖拽手柄（唯一尺寸调整入口，宽度通过 CSS 变量控制，
@@ -884,6 +885,7 @@
     width: 20px;
     height: 20px;
     cursor: ew-resize;
+    touch-action: none;
     background: linear-gradient(135deg, transparent 50%, var(--background-modifier-border) 50%, var(--background-modifier-border) 70%, transparent 70%, transparent 80%, var(--background-modifier-border) 80%);
     border-radius: 0 0 var(--fp-radius-lg) 0;
     opacity: 0.4;
@@ -1837,6 +1839,28 @@
     .mb-modal-header { padding: var(--fp-space-2) var(--fp-space-3); }
     .mb-original-section, .mb-result-section { margin-inline: var(--fp-space-3); }
     .mb-button-container { padding: var(--fp-space-2) var(--fp-space-3); }
+
+    /* 手机窄屏：弹窗吃满可用宽度，不沿用桌面端的 80vw / min-width:420px 与调宽手柄 */
+    .modal.fp-ctx-modal-wide {
+        min-width: 0;
+        width: calc(100vw - 24px);
+        max-width: calc(100vw - 24px);
+        resize: none;
+    }
+    .modal.mb-wide-modal,
+    .modal.mb-wide-modal.mb-size-custom {
+        width: calc(100vw - 20px);
+        max-width: calc(100vw - 20px);
+        max-height: 88vh;
+    }
+    .modal.mb-wide-modal .mb-resize-handle { display: none; }
+}
+
+/* 触摸设备没有 hover：页脚时间、复制/重新生成按钮与输入框握把常驻，否则手机上点不到 */
+@media (hover: none), (pointer: coarse) {
+    .fleurpilot-message-header { opacity: 1; visibility: visible; }
+    .fleurpilot-message-actions { visibility: visible; opacity: 1; }
+    .fleurpilot-input-container .fleurpilot-resize-handle::after { opacity: 1; }
 }
 
 /* ═══════════════════════════════════════════════════

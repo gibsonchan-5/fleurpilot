@@ -1,14 +1,27 @@
 // views/chat-view.ts — FleurPilot 聊天视图
 import {
     ItemView, WorkspaceLeaf, MarkdownRenderer, Component, Notice,
-    TFolder, TFile, TAbstractFile, Menu, setIcon, Modal, Setting,
+    TFolder, TFile, TAbstractFile, Menu, setIcon, Modal, Setting, Platform, normalizePath,
 } from 'obsidian';
 import type FleurPilotPlugin from '../main';
 import { LLMService, ChatMessage } from '../core/llm-service';
+import {
+    WEB_PAGE_CONTEXT_LIMIT,
+    getActiveWebViewerLeaf,
+    getCurrentWebViewerLeaf,
+    getTargetWebViewerLeaf,
+    getWebViewerState,
+    isWebViewerSupported,
+    readWebPageContent,
+} from '../core/web-viewer-context';
 import { isDashScopeEndpoint } from '../settings';
 import { t, getTimeLocale } from '../i18n';
 
 export const VIEW_TYPE_CHAT = 'fleurpilot-chat-view';
+
+/** 聊天上下文长度上限（字符）：当前笔记单篇上限 / 所有模式合计上限。 */
+const CHAT_ACTIVE_NOTE_CONTEXT_LIMIT = 12000;
+const CHAT_TOTAL_CONTEXT_LIMIT = 20000;
 
 /**
  * 品牌图标（自绘）。
@@ -34,7 +47,7 @@ interface ConversationMessage {
     timestamp: number;
 }
 
-type ContextMode = 'active' | 'all' | 'custom' | 'none';
+type ContextMode = 'active' | 'webpage' | 'all' | 'custom' | 'none';
 
 export class ChatView extends ItemView {
     plugin: FleurPilotPlugin;
@@ -47,6 +60,8 @@ export class ChatView extends ItemView {
     private selectedFolderPath = '';
     private selectedCustomPaths: string[] = [];
     private recentFolderPath = '';
+    /** 最近一次激活过的网页标签页叶子（焦点在别处时「当前网页」上下文仍可读取它）。 */
+    private lastWebViewerLeaf: WorkspaceLeaf | null = null;
 
     // 模式切换
     private isReasoningMode = false;
@@ -100,11 +115,13 @@ export class ChatView extends ItemView {
         this.addWelcomeMessage();
 
         this.activeLeafChangeRef = () => {
+            const webLeaf = getActiveWebViewerLeaf(this.app);
+            if (webLeaf) this.lastWebViewerLeaf = webLeaf;
             const file = this.app.workspace.getActiveFile();
             if (file) {
                 this.trackRecentFolder(file);
             }
-            if (this.contextMode === 'active') {
+            if (this.contextMode === 'active' || this.contextMode === 'webpage') {
                 this.updateContextButtonLabel();
             }
         };
@@ -163,6 +180,7 @@ export class ChatView extends ItemView {
 
         const iconMap: Record<ContextMode, string> = {
             active: 'file-text',
+            webpage: 'globe',
             all: 'book-open',
             custom: 'search',
             none: 'x-circle',
@@ -170,7 +188,8 @@ export class ChatView extends ItemView {
         setIcon(icon, iconMap[this.contextMode]);
 
         const labels: Record<ContextMode, string> = {
-            active: this.getActiveFileName(),
+            active: this.getActiveContextLabel(),
+            webpage: this.getWebPageLabel(),
             all: this.$('chat.contextAllNotes'),
             custom: this.selectedCustomPaths.length > 0
                 ? this.selectedCustomPaths.map(p => p.split('/').pop()).join(', ')
@@ -181,12 +200,43 @@ export class ChatView extends ItemView {
         this.contextButton.setAttr('title', this.$('chat.contextClickToChange'));
     }
 
+    /** 网页标签页上下文是否可用：仅桌面端且设置里开启。 */
+    private isWebPageContextAllowed(): boolean {
+        return isWebViewerSupported() && this.plugin.settings.enableWebPageContext;
+    }
+
+    private clipContextLabel(text: string): string {
+        const maxLen = 16;
+        return text.length > maxLen ? `${text.slice(0, maxLen - 1)}…` : text;
+    }
+
+    /** 用网页标题（取不到时退回通用文案）作为上下文按钮文案。 */
+    private describeWebPage(leaf: WorkspaceLeaf): string {
+        const title = getWebViewerState(leaf).title;
+        return title ? this.clipContextLabel(title) : this.$('chat.contextCurrentWebPage');
+    }
+
+    /** 「当前」模式文案：当前标签页是网页时显示网页标题，否则显示笔记名。 */
+    private getActiveContextLabel(): string {
+        if (this.isWebPageContextAllowed()) {
+            const webLeaf = getCurrentWebViewerLeaf(this.app);
+            if (webLeaf) return this.describeWebPage(webLeaf);
+        }
+        return this.getActiveFileName();
+    }
+
+    /** 「当前网页」模式文案。 */
+    private getWebPageLabel(): string {
+        if (!this.isWebPageContextAllowed()) return this.getActiveFileName();
+        const leaf = getTargetWebViewerLeaf(this.app, this.lastWebViewerLeaf);
+        if (leaf) return this.describeWebPage(leaf);
+        return this.$('chat.contextCurrentWebPage');
+    }
+
     private getActiveFileName(): string {
         const file = this.app.workspace.getActiveFile();
         if (!file) return this.$('chat.contextNoneShort');
-        const name = file.basename;
-        const maxLen = 16;
-        return name.length > maxLen ? `${name.slice(0, maxLen - 1)}…` : name;
+        return this.clipContextLabel(file.basename);
     }
 
     private trackRecentFolder(file: TFile | null): void {
@@ -206,6 +256,17 @@ export class ChatView extends ItemView {
                     this.updateContextButtonLabel();
                 });
         });
+
+        if (this.isWebPageContextAllowed()) {
+            menu.addItem((item) => {
+                item.setTitle(`${this.$('chat.contextCurrentWebPage')}${this.contextMode === 'webpage' ? '  ✓' : ''}`)
+                    .setIcon('globe')
+                    .onClick(() => {
+                        this.contextMode = 'webpage';
+                        this.updateContextButtonLabel();
+                    });
+            });
+        }
 
         menu.addItem((item) => {
             item.setTitle(`${this.$('chat.contextAllNotes')}${this.contextMode === 'all' ? '  ✓' : ''}`)
@@ -287,10 +348,13 @@ export class ChatView extends ItemView {
         });
 
         this.inputArea.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void this.sendMessage();
-            }
+            if (e.key !== 'Enter' || e.shiftKey) return;
+            // 输入法选词确认的回车不触发发送
+            if (e.isComposing || e.keyCode === 229) return;
+            // 移动端软键盘没有 Shift+Enter，回车保留为换行，用发送按钮发送
+            if (Platform.isMobile) return;
+            e.preventDefault();
+            void this.sendMessage();
         });
 
         this.sendButton = inputContainer.createEl('button', {
@@ -399,15 +463,15 @@ export class ChatView extends ItemView {
         const bottomRow = skillsGrid.createDiv({ cls: 'fleurpilot-skills-row' });
 
         const topSkills = [
-            { label: this.$('chat.skillPolish'), prompt: this.$('chat.skillPolishPrompt') },
-            { label: this.$('chat.skillProofread'), prompt: this.$('chat.skillProofreadPrompt') },
+            { label: this.$('chat.skillPolish'), promptKey: 'chat.skillPolishPrompt', webPromptKey: 'chat.skillWebPolishPrompt' },
+            { label: this.$('chat.skillProofread'), promptKey: 'chat.skillProofreadPrompt', webPromptKey: 'chat.skillWebProofreadPrompt' },
         ];
         for (const skill of topSkills) {
             const btn = topRow.createEl('button', {
                 cls: 'fleurpilot-skill-btn',
                 text: skill.label,
             });
-            btn.addEventListener('click', () => { void this.runSkill(skill.prompt); });
+            btn.addEventListener('click', () => { void this.runSkill(skill.promptKey, skill.webPromptKey); });
         }
 
         const translateBtn = bottomRow.createEl('button', {
@@ -425,58 +489,108 @@ export class ChatView extends ItemView {
         welcome.createEl('p', { cls: 'fleurpilot-welcome-hint', text: this.$('chat.welcomeHint') });
     }
 
-    private async runSkill(prompt: string): Promise<void> {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== 'md') {
-            new Notice(this.$('chat.notice.openNote'));
-            return;
+    /** 快捷技能当前作用对象：网页标签页 / 笔记 / 无。 */
+    private resolveSkillTarget(): { kind: 'web'; leaf: WorkspaceLeaf } | { kind: 'note'; file: TFile } | { kind: 'none' } {
+        if (this.isWebPageContextAllowed()) {
+            const webLeaf = getCurrentWebViewerLeaf(this.app);
+            if (webLeaf) return { kind: 'web', leaf: webLeaf };
         }
+        const file = this.app.workspace.getActiveFile();
+        if (file && file.extension === 'md') return { kind: 'note', file };
+        return { kind: 'none' };
+    }
+
+    /**
+     * 网页全文技能需要把网页内容随消息发出：确认总上下文开关已开，
+     * 若当前上下文模式不会带上当前网页（如「无上下文」「全部笔记」），自动切到「当前网页」。
+     */
+    private ensureWebPageSkillContext(): boolean {
+        if (!this.plugin.settings.enableContext) {
+            new Notice(this.$('chat.notice.skillContextDisabled'));
+            return false;
+        }
+        if (this.contextMode !== 'active' && this.contextMode !== 'webpage') {
+            this.contextMode = 'webpage';
+            this.updateContextButtonLabel();
+        }
+        return true;
+    }
+
+    private fillInput(prompt: string): void {
         this.inputArea.value = prompt;
         this.inputArea.focus();
         this.inputArea.setSelectionRange(prompt.length, prompt.length);
     }
 
-    private async runTranslateSkill(): Promise<void> {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== 'md') {
-            new Notice(this.$('chat.notice.openNote'));
-            return;
-        }
-        let content = '';
-        try {
-            content = await this.app.vault.read(file);
-        } catch {
-            new Notice(this.$('chat.notice.readError'));
-            return;
-        }
-
+    private isMostlyChinese(content: string): boolean {
         let chineseCount = 0;
         for (const ch of content) {
             const code = ch.charCodeAt(0);
             if (code >= 0x4e00 && code <= 0x9fff) chineseCount++;
         }
         const totalChars = content.replace(/\s/g, '').length || 1;
-        const cnRatio = chineseCount / totalChars;
-
-        const prompt = cnRatio > 0.3
-            ? this.$('chat.skillTranslateENPrompt')
-            : this.$('chat.skillTranslateCNPrompt');
-
-        this.inputArea.value = prompt;
-        this.inputArea.focus();
-        this.inputArea.setSelectionRange(prompt.length, prompt.length);
+        return chineseCount / totalChars > 0.3;
     }
 
-    private async runSummarizeSkill(): Promise<void> {
-        const file = this.app.workspace.getActiveFile();
-        if (!file || file.extension !== 'md') {
+    private async runSkill(promptKey: string, webPromptKey: string): Promise<void> {
+        const target = this.resolveSkillTarget();
+        if (target.kind === 'none') {
             new Notice(this.$('chat.notice.openNote'));
             return;
         }
-        const prompt = this.$('chat.skillSummarizePrompt');
-        this.inputArea.value = prompt;
-        this.inputArea.focus();
-        this.inputArea.setSelectionRange(prompt.length, prompt.length);
+        if (target.kind === 'web') {
+            if (!this.ensureWebPageSkillContext()) return;
+            this.fillInput(this.$(webPromptKey));
+            return;
+        }
+        this.fillInput(this.$(promptKey));
+    }
+
+    private async runTranslateSkill(): Promise<void> {
+        const target = this.resolveSkillTarget();
+        if (target.kind === 'none') {
+            new Notice(this.$('chat.notice.openNote'));
+            return;
+        }
+        if (target.kind === 'web') {
+            if (!this.ensureWebPageSkillContext()) return;
+            const page = await readWebPageContent(target.leaf);
+            const content = page ? (page.bodyText.trim() ? page.bodyText : page.selectedText) : '';
+            if (!content) {
+                new Notice(this.$('chat.notice.webPageReadFailed'));
+                return;
+            }
+            const prompt = this.isMostlyChinese(content)
+                ? this.$('chat.skillWebTranslateENPrompt')
+                : this.$('chat.skillWebTranslateCNPrompt');
+            this.fillInput(prompt);
+            return;
+        }
+        let content = '';
+        try {
+            content = await this.app.vault.read(target.file);
+        } catch {
+            new Notice(this.$('chat.notice.readError'));
+            return;
+        }
+        const prompt = this.isMostlyChinese(content)
+            ? this.$('chat.skillTranslateENPrompt')
+            : this.$('chat.skillTranslateCNPrompt');
+        this.fillInput(prompt);
+    }
+
+    private async runSummarizeSkill(): Promise<void> {
+        const target = this.resolveSkillTarget();
+        if (target.kind === 'none') {
+            new Notice(this.$('chat.notice.openNote'));
+            return;
+        }
+        if (target.kind === 'web') {
+            if (!this.ensureWebPageSkillContext()) return;
+            this.fillInput(this.$('chat.skillWebSummarizePrompt'));
+            return;
+        }
+        this.fillInput(this.$('chat.skillSummarizePrompt'));
     }
 
     askAboutSelection(text: string): void {
@@ -652,7 +766,7 @@ export class ChatView extends ItemView {
                     });
 
                     if (cancelled) {
-                        new Notice('已停止生成');
+                        new Notice(this.stoppedNoticeText());
                     }
                 },
                 this.isReasoningMode
@@ -690,13 +804,26 @@ export class ChatView extends ItemView {
 
         let contextText = '';
 
-        if (this.contextMode === 'active') {
-            const activeFile = this.app.workspace.getActiveFile();
-            if (activeFile && activeFile.extension === 'md') {
-                try {
-                    const content = await this.app.vault.read(activeFile);
-                    contextText = `【当前笔记: ${activeFile.basename}】\n${content}`;
-                } catch { /* ignore */ }
+        if (this.contextMode === 'active' || this.contextMode === 'webpage') {
+            let webLeaf: WorkspaceLeaf | null = null;
+            if (this.isWebPageContextAllowed()) {
+                webLeaf = this.contextMode === 'webpage'
+                    ? getTargetWebViewerLeaf(this.app, this.lastWebViewerLeaf)
+                    : getCurrentWebViewerLeaf(this.app);
+            }
+            if (webLeaf) {
+                contextText = await this.buildWebPageContext(webLeaf);
+            } else if (this.contextMode === 'webpage' && this.isWebPageContextAllowed()) {
+                new Notice(this.$('chat.notice.webPageNotOpen'));
+            } else {
+                const activeFile = this.app.workspace.getActiveFile();
+                if (activeFile && activeFile.extension === 'md') {
+                    try {
+                        const content = await this.app.vault.read(activeFile);
+                        const clipped = this.clipNoteContext(content, CHAT_ACTIVE_NOTE_CONTEXT_LIMIT);
+                        contextText = `【当前笔记: ${activeFile.basename}】${clipped.clipped ? '（节选）' : ''}\n${clipped.text}`;
+                    } catch { /* ignore */ }
+                }
             }
         } else if (this.contextMode === 'all') {
             const files = this.app.vault.getMarkdownFiles();
@@ -742,6 +869,11 @@ export class ChatView extends ItemView {
                 }
             }
             contextText = `【自定义上下文（共 ${parts.length} 篇）】\n\n${parts.join('\n\n---\n\n')}`;
+        }
+
+        // 合计上限：避免手选多个路径时上下文无限膨胀后整包外发
+        if (contextText.length > CHAT_TOTAL_CONTEXT_LIMIT) {
+            contextText = `${contextText.slice(0, CHAT_TOTAL_CONTEXT_LIMIT)}\n\n…（上下文过长，已截断）`;
         }
 
         if (contextText) {
@@ -926,51 +1058,112 @@ export class ChatView extends ItemView {
         regenerateBtn.addEventListener('click', () => { void this.regenerateLastMessage(); });
     }
 
+    /** 读取 Obsidian 网页标签页内容并组装为聊天上下文文本（标题 / URL / 选中文本 / 正文节选）。 */
+    private async buildWebPageContext(leaf: WorkspaceLeaf): Promise<string> {
+        const page = await readWebPageContent(leaf);
+        if (!page) {
+            new Notice(this.$('chat.notice.webPageReadFailed'));
+            return '';
+        }
+        const parts: string[] = [];
+        parts.push(`【当前网页: ${page.title || this.$('chat.webPageUntitled')}】`);
+        if (page.url) parts.push(`URL: ${page.url}`);
+        if (page.selectedText) {
+            parts.push(`【网页选中文本】\n${page.selectedText}`);
+        }
+        if (page.bodyText) {
+            const clipped = this.clipNoteContext(page.bodyText, WEB_PAGE_CONTEXT_LIMIT);
+            parts.push(`【网页正文】${clipped.clipped ? '（节选）' : ''}\n${clipped.text}`);
+        }
+        return parts.join('\n\n');
+    }
+
+    /** 长笔记按「首尾各半 + 省略标记」裁剪，控制外发上下文体积（隐私最小化 + 避免超长）。 */
+    private clipNoteContext(text: string, limit: number): { text: string; clipped: boolean } {
+        if (text.length <= limit) return { text, clipped: false };
+        const half = Math.floor(limit / 2);
+        return {
+            text: `${text.slice(0, half)}\n\n…（中间内容已省略）…\n\n${text.slice(-half)}`,
+            clipped: true,
+        };
+    }
+
     private async saveConversationAsNote(): Promise<void> {
         if (this.messages.length === 0) {
             new Notice(this.$('chat.notice.noMessages'));
             return;
         }
 
-        const folderPath = this.plugin.settings.chatHistoryFolder || 'FleurPilot';
+        const folderPath = this.sanitizeChatFolder(this.plugin.settings.chatHistoryFolder || 'FleurPilot');
+        if (!folderPath) {
+            new Notice(this.$(
+                'chat.notice.invalidFolder',
+                '保存文件夹设置无效（需为库内相对路径，不能包含 ..）',
+            ));
+            return;
+        }
         const now = new Date();
         const pad = (n: number) => String(n).padStart(2, '0');
         const timestamp = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}-${pad(now.getMinutes())}`;
 
-        // 取第一条用户消息的前 20 个字符作为标题
+        // 取第一条用户消息的前 30 个字符作为标题种子（清洗控制字符/非法文件名符号与首尾点号空格）
         const firstUser = this.messages.find(m => m.role === 'user');
-        const title = firstUser
-            ? `${firstUser.content.slice(0, 30).replace(/[\\/:*?"<>|]/g, '').trim()} ${timestamp}`
-            : `Chat ${timestamp}`;
+        const titleSeed = firstUser ? this.sanitizeTitleSeed(firstUser.content.slice(0, 30)) : '';
+        const title = titleSeed ? `${titleSeed} ${timestamp}` : `Chat ${timestamp}`;
 
         const timeLocale = getTimeLocale(this.plugin.settings.language);
         const toTime = (ts: number) =>
             new Date(ts).toLocaleTimeString(timeLocale, { hour: '2-digit', minute: '2-digit' });
 
-        let content = `# ${title}\n\n`;
+        let content = '';
         for (const msg of this.messages) {
             const role = msg.role === 'user' ? this.$('chat.roleUser') : this.$('chat.roleAssistant');
             content += `## ${role} (${toTime(msg.timestamp)})\n\n${msg.content}\n\n---\n\n`;
         }
 
-        // 确保文件夹存在
-        const folder = this.app.vault.getAbstractFileByPath(folderPath);
-        if (!folder) {
-            try {
-                await this.app.vault.createFolder(folderPath);
-            } catch { /* folder may already exist */ }
-        }
+        try {
+            // 确保文件夹存在
+            const folder = this.app.vault.getAbstractFileByPath(folderPath);
+            if (!folder) {
+                try {
+                    await this.app.vault.createFolder(folderPath);
+                } catch { /* folder may already exist */ }
+            }
 
-        let filePath = `${folderPath}/${title}.md`;
-        // 防止重名
-        let counter = 1;
-        while (this.app.vault.getAbstractFileByPath(filePath)) {
-            filePath = `${folderPath}/${title} (${counter}).md`;
-            counter++;
-        }
+            let filePath = `${folderPath}/${title}.md`;
+            // 防止重名
+            let counter = 1;
+            while (this.app.vault.getAbstractFileByPath(filePath)) {
+                filePath = `${folderPath}/${title} (${counter}).md`;
+                counter++;
+            }
 
-        await this.app.vault.create(filePath, content);
-        new Notice(this.$('chat.notice.saved'));
+            await this.app.vault.create(filePath, content);
+            new Notice(this.$('chat.notice.saved'));
+        } catch {
+            new Notice(this.$('chat.notice.saveFailed', '保存对话失败'));
+        }
+    }
+
+    /** 校验并规范化聊天记录保存文件夹：仅允许库内相对路径，拒绝绝对路径与 . / .. 段。 */
+    private sanitizeChatFolder(input: string): string | null {
+        const raw = input.trim().replace(/\\/g, '/');
+        if (!raw || raw.startsWith('/') || /^[A-Za-z]:/.test(raw)) return null;
+        const segments = raw.split('/');
+        if (segments.some((seg) => !seg || seg === '.' || seg === '..')) return null;
+        return normalizePath(raw);
+    }
+
+    /** 清洗用作文件名的标题片段：剔除控制字符与非法文件名字符、首尾点号/空格并限制长度。 */
+    private sanitizeTitleSeed(raw: string): string {
+        return raw
+            .replace(/[\u0000-\u001f\u007f]/g, ' ')
+            .replace(/[\\/:*?"<>|]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/^[.\s]+|[.\s]+$/g, '')
+            .slice(0, 40)
+            .trim();
     }
 
     private async copyLastAssistantMessage(): Promise<void> {
@@ -1026,14 +1219,19 @@ export class ChatView extends ItemView {
         return null;
     }
 
+    /** 停止生成的提示文案：移动端无法真正中止在途请求，明确告知用户。 */
+    private stoppedNoticeText(): string {
+        return Platform.isMobile
+            ? this.$('chat.notice.stoppedMobile', '已停止显示（请求可能仍在后台完成）')
+            : this.$('chat.notice.stopped', '已停止生成');
+    }
+
     /** 打断当前生成 */
     private stopGeneration(): void {
         if (this.currentLLM) {
-            // 【关键修复】调用 cancel() 会设置 _isCancelled 标志并中断流
-            // 但不要在这里手动更新状态，让 onEnd 回调来处理
-            // 这样可以避免重复操作和状态不一致
+            // 调用 cancel() 设置 _isCancelled 并中断流；状态收尾与"已停止"提示统一
+            // 由 sendMessage 的 onEnd 回调处理，避免重复 Notice 和状态不一致
             this.currentLLM.cancel();
-            new Notice('已停止生成');
         }
     }
 

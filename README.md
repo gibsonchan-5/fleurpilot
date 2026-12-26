@@ -47,7 +47,7 @@ Compared to Copilot-style plugins, FleurPilot is designed around how Chinese use
 
 ### Installation
 
-> **Desktop only.** This plugin requires the desktop app (Windows / macOS / Linux); it is not available on iOS or Android.
+> **Desktop and mobile.** Works on desktop Obsidian (Windows / macOS / Linux) and Obsidian Mobile (iOS / Android). On mobile, requests go through Obsidian's `requestUrl` (no CORS restriction), so replies arrive in full first and are then replayed in chunks; stopping generation ends the display immediately but cannot cancel the in-flight request.
 
 **Option A — Manual installation (recommended):**
 
@@ -68,7 +68,7 @@ Compared to Copilot-style plugins, FleurPilot is designed around how Chinese use
 ```bash
 git clone https://github.com/gibsonchan-5/fleurpilot.git
 cd fleurpilot
-npm install
+npm ci
 npm run build
 ```
 
@@ -90,11 +90,11 @@ npm run build
 
 ### 功能亮点
 
-- **AI 对话** — 侧边栏流式对话，支持携带当前笔记 / 文件夹 / 全部笔记作为上下文
+- **AI 对话** — 侧边栏流式对话，支持携带当前笔记 / 文件夹 / 全部笔记作为上下文；桌面端还可读取 Obsidian 网页标签页（Web viewer）的标题、URL、选中文本与正文作为上下文
 - **Chat / 深度思考** — 一键切换普通对话与深度推理模式
 - **联网检索（可选）** — 聊天提问可联网检索最新信息，仅通义千问（DashScope）引擎支持；智能档由模型判断，强制档每次必搜
 - **侵入式编辑** — 选中文本直接改写（精简、扩写、润色、翻译、校对），编辑器内预览 diff 并应用
-- **快捷技能** — 一键全文润色、智能校对、全文翻译（自动识别中英方向）
+- **快捷技能** — 一键全文润色、智能校对、全文翻译（自动识别中英方向）、全文总结；桌面端网页标签页同样可用
 - **写作助手** — 全文审读、结构分析、风格分析、内容摘要
 - **右键菜单** — 编辑器中选中文本即可快速调用 AI
 - **多语言界面** — 简体中文、繁体中文、英文、日文
@@ -111,7 +111,7 @@ npm run build
 
 ### 安装
 
-> **仅支持桌面端。** 本插件需要桌面版 Obsidian（Windows / macOS / Linux），iOS 与 Android 不提供。
+> **支持桌面端与移动端。** 可用于桌面版 Obsidian（Windows / macOS / Linux）以及移动版 Obsidian（iOS / Android）。移动端通过 Obsidian 的 `requestUrl` 发送请求（不受 CORS 限制），回复会先完整取回再分批回放；点击停止可立即结束显示，但无法真正中断已发出的请求。
 
 **方式 A — 手动安装（推荐）：**
 
@@ -132,19 +132,31 @@ npm run build
 ```bash
 git clone https://github.com/gibsonchan-5/fleurpilot.git
 cd fleurpilot
-npm install
+npm ci
 npm run build
 ```
 
 ## ⚠️ Security
 
-By default the API Key lives in your **system keychain** via Obsidian's `secretStorage` (setting: *Key storage* → "System keychain (recommended)"), so it never enters the synced `data.json`. Only when the keychain is unavailable — or you deliberately choose the "data.json" option — is it written to the plugin's `data.json` inside your vault; keep that in mind when syncing or sharing the vault.
+By default the API Key lives in your **system keychain** via Obsidian's `secretStorage` (setting: *Key storage* → "System keychain (recommended)"), so it never enters the synced `data.json`. Only when the keychain is unavailable — or you deliberately choose the "data.json" option — is it written to the plugin's `data.json` inside your vault; keep that in mind when syncing or sharing the vault. If a keychain write fails while the keychain mode is selected, the plugin keeps the key in plain text so it is never lost, shows a notice, and reflects the actual fallback state in the settings description.
 
-Note content (including the current note / selected folder notes used as context) is sent **only** to the LLM API endpoint you configure (e.g. DeepSeek, Qwen, GLM, SiliconFlow, or a custom endpoint). No telemetry, analytics, or third-party tracking is included.
+The API Base URL **must use HTTPS** (plain HTTP is only accepted for `localhost` / `127.0.0.1` / `[::1]` debugging endpoints), so the API key and note content are never sent in clear text.
 
-> API Key 默认存在**系统钥匙串**（设置项「密钥保存位置」→「系统钥匙串（推荐）」，走 Obsidian 的 `secretStorage`），不会写进会随同步外流的 `data.json`。仅当钥匙串不可用、或你主动改选「data.json（随 vault 同步）」时，才存在库内插件的 `data.json`，此时请注意同步与分享范围。
+Note content (including the current note / selected folder notes used as context) is sent **only** to the LLM API endpoint you configure (e.g. DeepSeek, Qwen, GLM, SiliconFlow, or a custom endpoint). Chat context is capped: the active note is excerpted to about 12,000 characters and total context to about 20,000 characters; inline editing attaches at most 12,000 characters of context; the Writing Assistant commands send the whole note. No telemetry, analytics, or third-party tracking is included.
+
+On desktop, when you select the current web page as chat context, the plugin reads the title, URL, selected text and body of the Obsidian web viewer tab (via the tab's Electron `<webview>`) and sends them to your configured LLM endpoint along with your message; the web page body is capped at about 12,000 characters and the selected text at 2,000 characters. This is off-switchable in settings ("Read web page tabs"), only runs for tabs you explicitly use as context, and is unavailable on mobile. Web page content may include information from sites you are logged into — only use this context for tabs you are comfortable sending to your model provider.
+
+Chat history saved as notes is stored in **plain text** inside your vault (and therefore syncs with the vault); the generated file name includes the first 30 characters of the first question. Model output is rendered through Obsidian's Markdown renderer, so remote images or links inside output may be loaded by Obsidian — disable "Display remote images" in Obsidian if you want to avoid those requests. On mobile, stopping generation ends the display immediately, but the in-flight `requestUrl` request may still finish in the background.
+
+> API Key 默认存在**系统钥匙串**（设置项「密钥保存位置」→「系统钥匙串（推荐）」，走 Obsidian 的 `secretStorage`），不会写进会随同步外流的 `data.json`。仅当钥匙串不可用、或你主动改选「data.json（随 vault 同步）」时，才存在库内插件的 `data.json`，此时请注意同步与分享范围。若钥匙串模式下写入失败，插件会保留明文以免丢失密钥、弹出提示，并在设置页如实显示当前实际存储位置。
 >
-> 笔记内容（含作为上下文的当前笔记 / 所选文件夹笔记）**仅**发送至你在设置中配置的 LLM API 地址（如 DeepSeek、通义千问、智谱、硅基流动或自定义端点）。本插件不含任何遥测、统计或第三方追踪代码。
+> API Base URL **必须使用 HTTPS**（仅 `localhost` / `127.0.0.1` / `[::1]` 本地调试端点允许 HTTP），避免 API Key 与笔记内容明文传输。
+>
+> 笔记内容（含作为上下文的当前笔记 / 所选文件夹笔记）**仅**发送至你在设置中配置的 LLM API 地址（如 DeepSeek、通义千问、智谱、硅基流动或自定义端点）。上下文体量受限：聊天时当前笔记节选约 1.2 万字符、上下文合计上限约 2 万字符；内联编辑最多携带 1.2 万字符上下文；写作助手命令会发送整篇笔记。本插件不含任何遥测、统计或第三方追踪代码。
+>
+> 桌面端选择网页标签页作为聊天上下文时，插件会通过该标签页的 Electron `<webview>` 读取网页标题、URL、选中文本与正文，并随消息一起发送至你配置的 LLM 地址；网页正文外发上限约 1.2 万字符、选中文本上限 2000 字符。该能力可在设置中关闭（「读取网页标签页上下文」），仅对你主动选作上下文的网页标签页生效，移动端不可用。网页内容可能来自你已登录的站点，请只对愿意发送给模型服务商的标签页使用该上下文。
+>
+> 保存为笔记的对话历史会以**明文**存放在 vault 内（因此会随 vault 同步），文件名包含首条提问前 30 个字符。模型输出通过 Obsidian 的 Markdown 渲染器显示，输出中的远程图片或链接可能由 Obsidian 加载——如不希望产生这些请求，可在 Obsidian 中关闭「显示远程图片」。移动端点击停止会立即结束显示，但已发出的 `requestUrl` 请求仍可能在后台完成。
 
 ---
 

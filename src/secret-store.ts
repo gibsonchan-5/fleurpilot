@@ -109,6 +109,8 @@ export interface HydrateSecretsResult {
   migrated: SecretField[];
   /** Fields that were restored from the keychain. */
   hydrated: SecretField[];
+  /** Fields whose keychain write failed (plain text kept in data.json). */
+  writeFailed: SecretField[];
 }
 
 /**
@@ -137,6 +139,7 @@ export async function hydrateSecrets(
   const keychainUsable = backend === 'system' && available;
   const migrated: SecretField[] = [];
   const hydrated: SecretField[] = [];
+  const writeFailed: SecretField[] = [];
 
   for (const field of SECRET_FIELDS) {
     const id = SECRET_IDS[field];
@@ -159,9 +162,17 @@ export async function hydrateSecrets(
     if (!keychainUsable) continue;
 
     if (await writeSecret(app, id, plain)) migrated.push(field);
+    else writeFailed.push(field);
   }
 
-  return { available, backend, migrated, hydrated };
+  return { available, backend, migrated, hydrated, writeFailed };
+}
+
+export interface ScrubSecretsResult {
+  /** The object that will actually be written to data.json. */
+  persisted: Record<string, unknown>;
+  /** Fields left in plain text because the keychain write could not be confirmed. */
+  plaintextFallback: SecretField[];
 }
 
 /**
@@ -170,7 +181,9 @@ export async function hydrateSecrets(
  * On the keychain backend every secret is pushed to the keychain first and is
  * only blanked from the returned copy once the keychain confirms it holds the
  * value. When the keychain is unavailable the plain-text value is kept, so
- * downgrading Obsidian never loses a key.
+ * downgrading Obsidian never loses a key. Those fields are reported back in
+ * `plaintextFallback` so the caller can warn the user and reflect the real
+ * storage state in the settings UI.
  *
  * On the vault backend the values are returned untouched — keeping them in
  * clear text is precisely what the user asked for.
@@ -179,10 +192,11 @@ export async function scrubSecretsForPersistence(
   app: App | null | undefined,
   settings: Record<string, unknown>,
   backend: SecretBackend = 'system',
-): Promise<Record<string, unknown>> {
+): Promise<ScrubSecretsResult> {
   const persisted: Record<string, unknown> = { ...settings };
+  const plaintextFallback: SecretField[] = [];
 
-  if (backend === 'vault') return persisted;
+  if (backend === 'vault') return { persisted, plaintextFallback };
 
   for (const field of SECRET_FIELDS) {
     const value = typeof settings[field] === 'string' ? (settings[field] as string) : '';
@@ -192,9 +206,10 @@ export async function scrubSecretsForPersistence(
     }
     const stored = await writeSecret(app, SECRET_IDS[field], value);
     persisted[field] = stored ? '' : value;
+    if (!stored) plaintextFallback.push(field);
   }
 
-  return persisted;
+  return { persisted, plaintextFallback };
 }
 
 export interface SecretMigrationResult {

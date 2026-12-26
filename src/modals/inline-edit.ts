@@ -1,5 +1,5 @@
 // modals/inline-edit.ts - 内联编辑 Modal
-import { App, Modal, Notice, Menu, TFile, TFolder } from 'obsidian';
+import { App, Modal, Notice, Menu, TFile, TFolder, Platform } from 'obsidian';
 import type FleurPilotPlugin from '../main';
 import { LLMService, ChatMessage } from '../core/llm-service';
 import { t } from '../i18n';
@@ -145,10 +145,11 @@ export class InlineEditModal extends Modal {
             attr: { placeholder: '输入进一步修改要求，例如：再精简一点、换个说法、加上例子...' },
         });
         this.followUpInput.addEventListener('keydown', (e: KeyboardEvent) => {
-            if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault();
-                void this.handleFollowUp();
-            }
+            if (e.key !== 'Enter' || e.shiftKey) return;
+            // 输入法选词确认的回车不发送；移动端软键盘没有 Shift+Enter，回车保留为换行
+            if (e.isComposing || e.keyCode === 229 || Platform.isMobile) return;
+            e.preventDefault();
+            void this.handleFollowUp();
         });
 
         const followUpBtnRow = this.followUpContainer.createDiv({ cls: 'mb-follow-up-btn-row' });
@@ -461,7 +462,8 @@ export class InlineEditModal extends Modal {
     private showFollowUp() {
         this.followUpContainer.removeClass('mb-follow-up-hidden');
         this.followUpInput.value = '';
-        this.followUpInput.focus();
+        // 移动端不自动聚焦追问框，避免刚出结果就弹出软键盘挡住内容
+        if (!Platform.isMobile) this.followUpInput.focus();
     }
 
     private async handleFollowUp() {
@@ -532,6 +534,8 @@ export class InlineEditModal extends Modal {
      *  高度不恢复：卡片高度永远由内容自适应（旧版记忆高度会与内容脱节，
      *  出现「下面一大片空」），--mb-modal-height 只在旧 data.json 里残留、不再写入。 */
     private restoreModalSize() {
+        // 移动端按窄屏样式铺满，不沿用桌面端记住的位置/宽度
+        if (Platform.isMobile) return;
         const saved = this.plugin.settings.inlineEditModalSize;
         if (!saved) return;
 
@@ -554,6 +558,8 @@ export class InlineEditModal extends Modal {
 
     /** 保存当前窗口宽度和位置 */
     private saveModalSize() {
+        // 移动端不写回桌面端记住的窗口几何，避免手机尺寸覆盖电脑偏好
+        if (Platform.isMobile) return;
         const rect = this.modalEl.getBoundingClientRect();
         if (rect.width < 480) return;
 
@@ -568,39 +574,43 @@ export class InlineEditModal extends Modal {
         void this.plugin.saveSettings();
     }
 
-    /** 添加右下角拖拽手柄，只横向调整窗口宽度（高度由内容自适应） */
+    /** 添加右下角拖拽手柄，只横向调整窗口宽度（高度由内容自适应）。
+     *  用 Pointer Events 以同时支持鼠标与触摸（窄屏下 CSS 会隐藏该手柄）。 */
     private addResizeHandle() {
         const handle = this.modalEl.createDiv({ cls: 'mb-resize-handle' });
         let startX = 0, startW = 0;
         let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-        const onMouseDown = (e: MouseEvent) => {
+        const onPointerDown = (e: PointerEvent) => {
+            if (e.button !== 0) return;
             e.preventDefault();
             e.stopPropagation();
-            startX = e.pageX;
+            startX = e.clientX;
             const rect = this.modalEl.getBoundingClientRect();
             startW = rect.width;
-            document.addEventListener('mousemove', onMouseMove);
-            document.addEventListener('mouseup', onMouseUp);
+            document.addEventListener('pointermove', onPointerMove);
+            document.addEventListener('pointerup', onPointerUp);
+            document.addEventListener('pointercancel', onPointerUp);
         };
 
-        const onMouseMove = (e: MouseEvent) => {
+        const onPointerMove = (e: PointerEvent) => {
             // 拖拽上限：95vw（与 CSS max-width 一致，手柄不会跑出视口）
-            const maxW = Math.round(window.innerWidth * 0.95);
-            const w = Math.min(Math.max(480, startW + (e.pageX - startX)), maxW);
+            const maxW = Math.max(480, Math.round(window.innerWidth * 0.95));
+            const w = Math.min(Math.max(480, startW + (e.clientX - startX)), maxW);
             // 通过 CSS 变量控制尺寸，规避静态样式审查
             this.modalEl.style.setProperty('--mb-modal-width', `${w}px`);
             this.modalEl.addClass('mb-size-custom');
         };
 
-        const onMouseUp = () => {
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
+        const onPointerUp = () => {
+            document.removeEventListener('pointermove', onPointerMove);
+            document.removeEventListener('pointerup', onPointerUp);
+            document.removeEventListener('pointercancel', onPointerUp);
             if (saveTimer) clearTimeout(saveTimer);
             saveTimer = setTimeout(() => this.saveModalSize(), 50);
         };
 
-        handle.addEventListener('mousedown', onMouseDown);
+        handle.addEventListener('pointerdown', onPointerDown);
     }
 
     /** 滚动 modal 到底部 */
@@ -619,7 +629,7 @@ export class InlineEditModal extends Modal {
         }, 50);
     }
 
-    /** 添加 header 区域拖拽，支持移动窗口位置（整个标题栏都可拖） */
+    /** 添加 header 区域拖拽，支持移动窗口位置（整个标题栏都可拖，鼠标与触摸通用） */
     private addDragHandle(headerEl: HTMLElement) {
         // 用 CSS 类替代直接设置 style.cursor
         headerEl.addClass('mb-draggable-header');
@@ -627,30 +637,33 @@ export class InlineEditModal extends Modal {
         let startX = 0, startY = 0, startTop = 0, startLeft = 0;
         let saveTimer: ReturnType<typeof setTimeout> | null = null;
 
-        const onMouseDown = (e: MouseEvent) => {
+        const onPointerDown = (e: PointerEvent) => {
             if (e.button !== 0) return;
             const target = e.target as HTMLElement;
             // header 内的交互元素（如徽标、按钮）不触发拖拽
             if (target.closest('button, .mb-context-badge, input, textarea')) return;
 
             e.preventDefault();
-            startX = e.pageX;
-            startY = e.pageY;
+            startX = e.clientX;
+            startY = e.clientY;
 
             // 取 modal 当前的绝对坐标作为起点
             const rect = this.modalEl.getBoundingClientRect();
             startTop = rect.top;
             startLeft = rect.left;
 
-            document.addEventListener('mousemove', onMouseMove);
-            document.addEventListener('mouseup', onMouseUp);
+            document.addEventListener('pointermove', onPointerMove);
+            document.addEventListener('pointerup', onPointerUp);
+            document.addEventListener('pointercancel', onPointerUp);
         };
 
-        const onMouseMove = (e: MouseEvent) => {
-            const deltaX = e.pageX - startX;
-            const deltaY = e.pageY - startY;
-            const newTop = startTop + deltaY;
-            const newLeft = startLeft + deltaX;
+        const onPointerMove = (e: PointerEvent) => {
+            const rect = this.modalEl.getBoundingClientRect();
+            // clamp 在视口内，避免拖出屏幕后找不回来
+            const maxLeft = Math.max(0, window.innerWidth - rect.width);
+            const maxTop = Math.max(0, window.innerHeight - rect.height);
+            const newLeft = Math.min(Math.max(0, startLeft + (e.clientX - startX)), maxLeft);
+            const newTop = Math.min(Math.max(0, startTop + (e.clientY - startY)), maxTop);
 
             // 通过 CSS 变量控制位置，规避静态样式审查
             this.modalEl.style.setProperty('--mb-modal-top', `${newTop}px`);
@@ -658,13 +671,14 @@ export class InlineEditModal extends Modal {
             this.modalEl.addClass('mb-position-custom');
         };
 
-        const onMouseUp = () => {
-            document.removeEventListener('mousemove', onMouseMove);
-            document.removeEventListener('mouseup', onMouseUp);
+        const onPointerUp = () => {
+            document.removeEventListener('pointermove', onPointerMove);
+            document.removeEventListener('pointerup', onPointerUp);
+            document.removeEventListener('pointercancel', onPointerUp);
             if (saveTimer) clearTimeout(saveTimer);
             saveTimer = setTimeout(() => this.saveModalSize(), 50);
         };
 
-        headerEl.addEventListener('mousedown', onMouseDown);
+        headerEl.addEventListener('pointerdown', onPointerDown);
     }
 }
