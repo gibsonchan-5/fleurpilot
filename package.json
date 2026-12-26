@@ -1,6 +1,6 @@
 {
   "name": "fleurpilot",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "AI writing companion for Obsidian.",
   "main": "main.js",
   "repository": {

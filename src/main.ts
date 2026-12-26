@@ -403,13 +403,21 @@ export default class FleurPilotPlugin extends Plugin {
 
     async activateChatView(newChat = false) {
         const { workspace } = this.app;
-        let leaf = workspace.getLeavesOfType(VIEW_TYPE_CHAT)[0];
+        const chatLeaves = workspace.getLeavesOfType(VIEW_TYPE_CHAT);
+
+        // 桌面端与移动端都把聊天放在右侧栏：移动端 rightSplit 是抽屉，
+        // getRightLeaf + revealLeaf 会展开抽屉并选中该叶；主区域标签页只作历史遗留清理掉。
+        let leaf = chatLeaves.find(
+            item => !Platform.isMobile || item.getRoot() === workspace.rightSplit,
+        ) ?? null;
+        if (Platform.isMobile) {
+            for (const item of chatLeaves) {
+                if (item !== leaf) item.detach();
+            }
+        }
 
         if (!leaf) {
-            // 移动端侧栏是抽屉，弹出主区域新标签页更顺手；桌面端仍固定在右侧栏
-            const targetLeaf = Platform.isMobile
-                ? workspace.getLeaf('tab')
-                : workspace.getRightLeaf(false);
+            const targetLeaf = workspace.getRightLeaf(false);
             if (targetLeaf) {
                 await targetLeaf.setViewState({ type: VIEW_TYPE_CHAT, active: true });
                 leaf = targetLeaf;

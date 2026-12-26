@@ -511,7 +511,7 @@
     display: flex;
     align-items: center;
     gap: var(--fp-space-2);
-    margin-top: var(--fp-space-1);
+    margin-top: var(--fp-space-2);
     min-width: 0;
     overflow: hidden;
     opacity: 0;
@@ -534,7 +534,7 @@
 .fleurpilot-user .fleurpilot-message-header {
     position: absolute;
     right: var(--fp-space-2);
-    bottom: calc(-1 * var(--fp-space-3));
+    bottom: calc(-1 * var(--fp-space-3) - 2px);
     margin-top: 0;
 }
 
@@ -803,6 +803,115 @@
 @keyframes mbSpin {
     from { transform: rotate(0deg); }
     to { transform: rotate(360deg); }
+}
+
+/* ── 压住 Obsidian 核心按钮默认样式（移动端发送/操作按钮图标空白的根因）──
+   核心 `button:not(.clickable-icon)` 优先级 (0,1,1) 会盖掉单类名规则的底色/文字色/阴影；
+   平板 `.is-tablet button:not(.clickable-icon)` 更是 (0,2,1)：给所有按钮加 20px 横向内边距，
+   28px 操作键与 2em 发送键的内容盒被压成 0，里面的 SVG 宽度缩成 0（图标整体消失），
+   手机上基础 button 的 12px 横向内边距也会把 SVG 挤成一条缝。
+   统一用 `.fleurpilot-chat-view button.类名` 提升优先级并清零内边距，保证各端图标完整。 */
+.fleurpilot-chat-view button.fleurpilot-send-btn:not(.clickable-icon),
+.fleurpilot-chat-view button.fleurpilot-action-btn:not(.clickable-icon),
+.fleurpilot-chat-view button.fleurpilot-toolbar-btn:not(.clickable-icon),
+.fleurpilot-chat-view button.fleurpilot-context-btn:not(.clickable-icon),
+.fleurpilot-chat-view button.fleurpilot-mode-btn:not(.clickable-icon),
+.fleurpilot-chat-view button.fleurpilot-skill-btn:not(.clickable-icon) {
+    -webkit-appearance: none;
+    appearance: none;
+    box-shadow: none;
+}
+
+.fleurpilot-chat-view button.fleurpilot-send-btn:not(.clickable-icon) {
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    line-height: 1;
+}
+
+.fleurpilot-chat-view button.fleurpilot-send-btn:not(.clickable-icon):hover {
+    background: var(--interactive-accent);
+    color: var(--text-on-accent);
+    opacity: 0.88;
+}
+
+.fleurpilot-chat-view button.fleurpilot-send-btn:not(.clickable-icon):disabled {
+    background: var(--background-modifier-border);
+    color: var(--text-on-accent);
+    opacity: 0.7;
+}
+
+.fleurpilot-chat-view .fleurpilot-send-btn svg {
+    width: 1.125em;
+    height: 1.125em;
+    flex-shrink: 0;
+    display: block;
+}
+
+.fleurpilot-chat-view button.fleurpilot-action-btn:not(.clickable-icon) {
+    background: transparent;
+    color: var(--text-faint);
+    padding: 0;
+    min-width: 0;
+    min-height: 0;
+    line-height: 1;
+}
+
+.fleurpilot-chat-view button.fleurpilot-action-btn:not(.clickable-icon):hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.fleurpilot-chat-view .fleurpilot-action-btn svg {
+    flex-shrink: 0;
+    display: block;
+}
+
+.fleurpilot-chat-view button.fleurpilot-toolbar-btn:not(.clickable-icon) {
+    background: transparent;
+    color: var(--text-faint);
+    padding: 0 var(--fp-space-1);
+}
+
+.fleurpilot-chat-view button.fleurpilot-toolbar-btn:not(.clickable-icon):hover {
+    background: var(--background-modifier-hover);
+    color: var(--text-normal);
+}
+
+.fleurpilot-chat-view button.fleurpilot-context-btn:not(.clickable-icon) {
+    background: transparent;
+    color: var(--text-muted);
+    padding: var(--fp-space-1) var(--fp-space-2);
+}
+
+.fleurpilot-chat-view button.fleurpilot-context-btn:not(.clickable-icon):hover {
+    background: var(--fp-fill-hover);
+    color: var(--text-normal);
+}
+
+.fleurpilot-chat-view button.fleurpilot-mode-btn:not(.clickable-icon) {
+    background: transparent;
+    color: var(--text-muted);
+    padding: var(--fp-space-1) var(--fp-space-2);
+}
+
+.fleurpilot-chat-view button.fleurpilot-mode-btn:not(.clickable-icon):hover {
+    background: var(--fp-fill-hover);
+    color: var(--text-normal);
+}
+
+.fleurpilot-chat-view button.fleurpilot-skill-btn:not(.clickable-icon) {
+    background: var(--background-secondary);
+    color: var(--text-normal);
+    padding: var(--fp-space-1) var(--fp-space-4);
+}
+
+.fleurpilot-chat-view button.fleurpilot-skill-btn:not(.clickable-icon):hover {
+    background: var(--fp-fill-accent-soft);
+    border-color: var(--interactive-accent);
+    color: var(--interactive-accent);
 }
 
 /* ── 状态指示器 ── */
@@ -1756,12 +1865,12 @@
 /* ═══════════════════════════════════════════════════
    无障碍：焦点环与动效降级（Task 7）
    ═══════════════════════════════════════════════════ */
-.fleurpilot-toolbar-btn:focus-visible,
-.fleurpilot-context-btn:focus-visible,
-.fleurpilot-mode-btn:focus-visible,
-.fleurpilot-send-btn:focus-visible,
-.fleurpilot-action-btn:focus-visible,
-.fleurpilot-skill-btn:focus-visible,
+.fleurpilot-chat-view button.fleurpilot-toolbar-btn:not(.clickable-icon):focus-visible,
+.fleurpilot-chat-view button.fleurpilot-context-btn:not(.clickable-icon):focus-visible,
+.fleurpilot-chat-view button.fleurpilot-mode-btn:not(.clickable-icon):focus-visible,
+.fleurpilot-chat-view button.fleurpilot-send-btn:not(.clickable-icon):focus-visible,
+.fleurpilot-chat-view button.fleurpilot-action-btn:not(.clickable-icon):focus-visible,
+.fleurpilot-chat-view button.fleurpilot-skill-btn:not(.clickable-icon):focus-visible,
 .mb-reasoning-toggle:focus-visible,
 .mb-btn:focus-visible,
 .fp-ctx-btn:focus-visible,
@@ -1856,12 +1965,46 @@
     .modal.mb-wide-modal .mb-resize-handle { display: none; }
 }
 
-/* 触摸设备没有 hover：页脚时间、复制/重新生成按钮与输入框握把常驻，否则手机上点不到 */
+/* 触摸设备没有 hover：页脚时间、复制/重新生成按钮与输入框握把常驻，否则手机上点不到。
+   操作条在触摸端改回文档流（排在正文之后、时间之前），不再绝对定位压住回复末尾文字。 */
 @media (hover: none), (pointer: coarse) {
     .fleurpilot-message-header { opacity: 1; visibility: visible; }
-    .fleurpilot-message-actions { visibility: visible; opacity: 1; }
+    .fleurpilot-message-actions {
+        position: static;
+        order: 1;
+        align-self: flex-end;
+        margin-top: var(--fp-space-1);
+        visibility: visible;
+        opacity: 1;
+    }
+    .fleurpilot-user .fleurpilot-message-header {
+        position: static;
+        right: auto;
+        bottom: auto;
+        justify-content: flex-end;
+        margin-top: var(--fp-space-2);
+    }
     .fleurpilot-input-container .fleurpilot-resize-handle::after { opacity: 1; }
 }
+
+/* Obsidian 移动端（含接外接指针的平板，hover 媒体查询可能不命中）：按 body 类同样常驻并流内排布 */
+body.is-mobile .fleurpilot-message-header { opacity: 1; visibility: visible; }
+body.is-mobile .fleurpilot-message-actions {
+    position: static;
+    order: 1;
+    align-self: flex-end;
+    margin-top: var(--fp-space-1);
+    visibility: visible;
+    opacity: 1;
+}
+body.is-mobile .fleurpilot-user .fleurpilot-message-header {
+    position: static;
+    right: auto;
+    bottom: auto;
+    justify-content: flex-end;
+    margin-top: var(--fp-space-2);
+}
+body.is-mobile .fleurpilot-input-container .fleurpilot-resize-handle::after { opacity: 1; }
 
 /* ═══════════════════════════════════════════════════
    可调高输入框（学 Qoderian 的顶边握把设计）
